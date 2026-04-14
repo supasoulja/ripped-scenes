@@ -3,6 +3,7 @@
 import platform
 import re
 import subprocess
+import threading
 from typing import Callable
 
 IS_WINDOWS = platform.system() == "Windows"
@@ -21,10 +22,12 @@ class RipProcess:
     def __init__(self):
         self._proc: subprocess.Popen | None = None
         self._cancelled = False
+        self._lock = threading.Lock()
 
     @property
     def is_running(self) -> bool:
-        return self._proc is not None and self._proc.poll() is None
+        with self._lock:
+            return self._proc is not None and self._proc.poll() is None
 
     def run(
         self,
@@ -46,7 +49,7 @@ class RipProcess:
         kwargs = {}
         if IS_WINDOWS:
             kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-        self._proc = subprocess.Popen(
+        proc = subprocess.Popen(
             cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -54,41 +57,82 @@ class RipProcess:
             bufsize=1,
             **kwargs,
         )
+        with self._lock:
+            self._proc = proc
 
-        for line in self._proc.stdout:
-            line = line.rstrip("\n")
-            if on_log:
-                on_log(line)
+        try:
+            for line in proc.stdout:
+                line = line.rstrip("\n")
+                if on_log:
+                    try:
+                        on_log(line)
+                    except Exception:
+                        pass
 
-            if on_progress:
-                m = PROGRESS_RE.search(line)
-                if m:
-                    pct = float(m.group(1))
-                    eta = m.group(2) or ""
-                    on_progress(pct, eta)
+                if on_progress:
+                    m = PROGRESS_RE.search(line)
+                    if m:
+                        pct = float(m.group(1))
+                        eta = m.group(2) or ""
+                        try:
+                            on_progress(pct, eta)
+                        except Exception:
+                            pass
 
-            if self._cancelled:
-                self._kill()
-                return -1
+                if self._cancelled:
+                    self._kill()
+                    return -1
 
-        self._proc.wait()
-        rc = self._proc.returncode
-        self._proc = None
-        return rc
+            proc.wait()
+            return proc.returncode
+        except Exception:
+            self._kill()
+            return -1
+        finally:
+            if proc.stdout:
+                proc.stdout.close()
+            # Ensure process is reaped even on unexpected exits
+            try:
+                proc.wait(timeout=1)
+            except Exception:
+                proc.kill()
+                proc.wait()
+            with self._lock:
+                self._proc = None
 
     def cancel(self):
         self._cancelled = True
         self._kill()
 
     def _kill(self):
-        if self._proc and self._proc.poll() is None:
-            if IS_WINDOWS:
-                self._proc.terminate()
-            else:
-                import signal
-                self._proc.send_signal(signal.SIGTERM)
+        with self._lock:
+            proc = self._proc
+        if proc is None:
+            return
+        if proc.poll() is not None:
+            return
+        if IS_WINDOWS:
+            # Kill the entire process tree on Windows
             try:
-                self._proc.wait(timeout=5)
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                    capture_output=True, timeout=5,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+            except Exception:
+                proc.kill()
+        else:
+            import os
+            import signal
+            try:
+                # Kill the process group to catch child processes
+                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+            except (ProcessLookupError, PermissionError):
+                pass
+            try:
+                proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                self._proc.kill()
-            self._proc = None
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    proc.kill()

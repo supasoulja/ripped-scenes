@@ -76,17 +76,32 @@ class TitleList(QWidget):
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(0)
         self._rows: list[TitleRow] = []
+        self._separators: list[QFrame] = []
         self._empty_label = QLabel("No DVD detected. Insert a disc or drag a VIDEO_TS folder here.")
         self._empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._empty_label.setStyleSheet("color: #888; padding: 40px; font-size: 14px;")
         self._layout.addWidget(self._empty_label)
 
-    def set_titles(self, titles: list[Title]):
-        # Clear existing rows
+    def _clear_layout_items(self):
+        """Remove all title rows, separators, and stretch items from the layout."""
         for row in self._rows:
             self._layout.removeWidget(row)
             row.deleteLater()
         self._rows.clear()
+
+        for sep in self._separators:
+            self._layout.removeWidget(sep)
+            sep.deleteLater()
+        self._separators.clear()
+
+        # Remove stretch items (spacers)
+        for i in reversed(range(self._layout.count())):
+            item = self._layout.itemAt(i)
+            if item and item.widget() is None and item.layout() is None:
+                self._layout.takeAt(i)
+
+    def set_titles(self, titles: list[Title]):
+        self._clear_layout_items()
 
         if not titles:
             self._empty_label.show()
@@ -99,7 +114,7 @@ class TitleList(QWidget):
             row = TitleRow(title)
             if title.duration_seconds > 60:
                 row.set_checked(True)
-            row.toggled.connect(lambda *_: self.selection_changed.emit())
+            row.toggled.connect(self.selection_changed.emit)
             self._rows.append(row)
             self._layout.addWidget(row)
 
@@ -107,6 +122,7 @@ class TitleList(QWidget):
             line = QFrame()
             line.setFrameShape(QFrame.Shape.HLine)
             line.setStyleSheet("color: #ddd;")
+            self._separators.append(line)
             self._layout.addWidget(line)
 
         self._layout.addStretch()

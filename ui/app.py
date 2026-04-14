@@ -45,6 +45,7 @@ class RipWorker(QThread):
         super().__init__()
         self.ripper = ripper
         self.jobs = jobs
+        self._completed_files: list[str] = []
 
     def run(self):
         all_ok = True
@@ -55,7 +56,16 @@ class RipWorker(QThread):
                 on_progress=lambda pct, eta: self.progress.emit(pct, eta),
                 on_log=lambda line: self.log.emit(line),
             )
-            if not ok:
+            if ok:
+                self._completed_files.append(job.output_path)
+            else:
+                # Clean up partial output file on failure/cancel
+                try:
+                    output = job.output_path
+                    if os.path.exists(output) and output not in self._completed_files:
+                        os.remove(output)
+                except OSError:
+                    pass
                 all_ok = False
                 break
         self.finished.emit(all_ok)
@@ -208,8 +218,16 @@ class MainWindow(QMainWindow):
         self.config.window_height = geo.height()
         self.config.save()
 
+    def _wait_for_worker(self, worker: QThread | None, timeout_ms: int = 5000):
+        """Wait for a QThread to finish, preventing thread leaks."""
+        if worker is not None and worker.isRunning():
+            worker.quit()
+            worker.wait(timeout_ms)
+
     def closeEvent(self, event):
         self._save_geometry()
+        self._poll_timer.stop()
+
         if self.ripper.is_running:
             reply = QMessageBox.question(
                 self, "Rip in Progress",
@@ -218,8 +236,13 @@ class MainWindow(QMainWindow):
             )
             if reply == QMessageBox.StandardButton.No:
                 event.ignore()
+                self._poll_timer.start(3000)
                 return
             self.ripper.cancel()
+
+        # Wait for worker threads to finish before exiting
+        self._wait_for_worker(self._rip_worker)
+        self._wait_for_worker(self._scan_worker)
         event.accept()
 
     def _check_deps(self):
@@ -253,6 +276,9 @@ class MainWindow(QMainWindow):
         if not source:
             QMessageBox.information(self, "No Disc", "No DVD detected. Insert a disc first.")
             return
+
+        # Wait for any previous scan to finish before starting a new one
+        self._wait_for_worker(self._scan_worker, timeout_ms=2000)
 
         self.scan_btn.setEnabled(False)
         self.progress_panel.set_status("Scanning disc...")
@@ -377,7 +403,6 @@ class MainWindow(QMainWindow):
                 if platform.system() == "Darwin":
                     subprocess.run(["drutil", "eject"], timeout=10)
                 elif platform.system() == "Windows":
-                    # Use PowerShell to eject the drive
                     drive = self.disc_info.device.rstrip("\\")
                     ps_cmd = (
                         f"(New-Object -ComObject Shell.Application)"
