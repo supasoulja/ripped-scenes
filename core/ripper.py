@@ -170,9 +170,12 @@ class Ripper:
                 device = source.rstrip("\\")
                 if len(device) == 2 and device[1] == ":":
                     device = f"\\\\.\\{device}"
+                # Escape single quotes for PowerShell single-quoted strings
+                safe_device = device.replace("'", "''")
+                safe_output = output.replace("'", "''")
                 ps_script = (
-                    f"$src = [System.IO.File]::OpenRead('{device}'); "
-                    f"$dst = [System.IO.File]::Create('{output}'); "
+                    f"$src = [System.IO.File]::OpenRead('{safe_device}'); "
+                    f"$dst = [System.IO.File]::Create('{safe_output}'); "
                     f"$src.CopyTo($dst); $src.Close(); $dst.Close()"
                 )
                 cmd = ["powershell", "-NoProfile", "-Command", ps_script]

@@ -336,6 +336,18 @@ class MainWindow(QMainWindow):
             for t in selected
         ]
 
+        # Warn before overwriting existing files
+        existing = [j.output_filename for j in jobs if os.path.exists(j.output_path)]
+        if existing:
+            names = "\n".join(existing)
+            reply = QMessageBox.question(
+                self, "Overwrite Files?",
+                f"These files already exist and will be overwritten:\n\n{names}\n\nContinue?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            )
+            if reply == QMessageBox.StandardButton.No:
+                return
+
         self.rip_btn.setEnabled(False)
         self.cancel_btn.setEnabled(True)
         self.scan_btn.setEnabled(False)
@@ -404,9 +416,10 @@ class MainWindow(QMainWindow):
                     subprocess.run(["drutil", "eject"], timeout=10)
                 elif platform.system() == "Windows":
                     drive = self.disc_info.device.rstrip("\\")
+                    safe_drive = drive.replace("'", "''")
                     ps_cmd = (
                         f"(New-Object -ComObject Shell.Application)"
-                        f".Namespace(17).ParseName('{drive}\\').InvokeVerb('Eject')"
+                        f".Namespace(17).ParseName('{safe_drive}\\').InvokeVerb('Eject')"
                     )
                     subprocess.run(
                         ["powershell", "-NoProfile", "-Command", ps_cmd],
